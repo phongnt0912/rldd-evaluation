@@ -12,7 +12,7 @@ Participant-level evaluation of driver drowsiness on the [UTA Real-Life Drowsine
 | Feature CSV and five prediction archives | Rebuild all five-fold scores, confusion counts and sensitivity results without a GPU |
 | Recordings or aligned face crops | Rebuild inputs or train new models in a separate environment |
 
-The six CSVs under `tables/` were computed from archived predictions and frame features. The release excludes recordings, crops, per-frame measurements, individual results, and model predictions. Obtain recordings from the dataset creators under their terms. Contact the corresponding author for study-specific inputs. This package covers the five-fold experiment and the single-split rule audit. It does not reproduce the earlier MobileNetV2 gates or the single-split MLP runs.
+The eight CSVs under `tables/` were computed from archived predictions and frame features. The release excludes recordings, crops, per-frame measurements, individual results, and model predictions. Obtain recordings from the dataset creators under their terms. Contact the corresponding author for study-specific inputs. This package covers the five-fold experiment and the single-split rule audit. It does not reproduce the earlier MobileNetV2 gates or the single-split MLP runs.
 
 ## Check the study protocol
 
@@ -63,4 +63,12 @@ python evaluate.py --csv runs/preprocessed/rldd_features.csv --predictions runs/
 
 **MLP sampling.** The original implementation accidentally duplicated the majority class. The `archived` setting preserves that behavior. Use `--sampling minority` for a separate experiment with balanced classes. Its predictions go to `runs/minority`. Both modes require an unused prediction directory. Report a new run separately because training can vary by hardware and library version.
 
-The cleaned evaluation was checked against the archived five-fold outputs. Full video extraction and neural network retraining have not been repeated with the refactored scripts. Keep notebook outputs cleared before sharing.
+**Balanced MLP check.** `mlp_resampling.py` retrains only the MLP in the five study folds, once with each sampling setting, using the same seeds. It needs scikit-learn and runs on a CPU in a few minutes per fold. Pass the archived predictions to compare all three versions.
+
+```sh
+python mlp_resampling.py --csv dataset-video/preprocessed_rldd/rldd_features.csv --archive results/tcg_hybrid_v10/v10
+```
+
+Predictions go to `runs/mlp_resampling/archived` and `runs/mlp_resampling/minority`. Existing prediction files are reused. `tables/mlp_resampling.csv` and `tables/mlp_resampling_paired.csv` hold the reported results. With EMA, balanced sampling changed the mean participant ROC-AUC from 0.769 to 0.771 (paired difference 0.002, 95% CI −0.010 to 0.015, Wilcoxon p = 0.373). The archived model scored 0.768.
+
+The cleaned evaluation was checked against the archived five-fold outputs. Full video extraction and retraining of the other models have not been repeated with the refactored scripts. The MLP check reproduced its stored predictions exactly on the original machine. Keep notebook outputs cleared before sharing.
