@@ -1,63 +1,86 @@
-import itertools
+import tempfile
 import unittest
-from decimal import Decimal
-import rldd
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+from evaluate import SCORES, holm, paired_tests
+from preprocess import pack_faces, recording
+from rldd import FOLDS, assignments, auc, perclos, smooth, temporal_features
+from train import resample_mlp
 
 
-class EvaluationTests(unittest.TestCase):
-    def test_folds(self):
-        a = rldd.new_assignment(123)
-        rows = [dict(participant_id=i, test_fold=f) for i, f in a.items()]
-        self.assertEqual(rldd.load_assignment(rows), rldd.new_assignment(123))
-        self.assertEqual(set(a), set(range(1, 49)))
-        self.assertEqual(sorted(rldd.Counter(a.values()).values()), [9, 9, 10, 10, 10])
-        for invalid in (rows[1:], rows + rows[:1],
-                        [dict(participant_id=i, test_fold=1) for i in a]):
-            with self.assertRaises(ValueError):
-                rldd.load_assignment(invalid)
+class TestRLDD(unittest.TestCase):
+    def test_manifest(self):
+        folds = assignments()
+        pd.testing.assert_frame_equal(folds, pd.read_csv(FOLDS, index_col=0))
+        self.assertEqual(
+            folds.test_fold.value_counts().sort_index().tolist(), [10, 10, 10, 9, 9]
+        )
+        for k in range(5):
+            roles = folds[f"fold{k}"]
+            self.assertEqual((roles == "calibration").sum(), 8)
+            self.assertTrue(((roles == "test") == (folds.test_fold == k)).all())
 
-    def test_history_and_resets(self):
-        data = [(1, "a", 0, .2), (1, "a", 6, .21), (2, "a", 0, .4),
-                (1, "b", 0, .1), (1, "a", 18, .25), (1, "a", 24, .01)]
-        rows = [dict(participant_id=i, video_id=v, frame_index=f, ear=e)
-                for i, v, f, e in data]
-        self.assertEqual([x[-1] for x in rldd.perclos(rows, 2)], [1, .5, 0, 1, 0, .5])
-        self.assertEqual([x[-1] for x in rldd.perclos(rows, 2, .2)], [0, 0, 0, 1, 0, .5])
-        with self.assertRaises(ValueError):
-            list(rldd.perclos(rows + rows[:1]))
+    def test_special_recordings(self):
+        self.assertEqual(recording(Path("46/0.m4v")), (46, 0))
+        self.assertEqual(recording(Path("46/5.M4V")), (46, 5))
+        self.assertEqual(recording(Path("32/10_2.mp4")), (32, 10))
+        self.assertIsNone(recording(Path("32/101.mp4")))
 
-    def test_default_window(self):
-        data = (dict(participant_id=1, video_id="a", frame_index=i,
-                     ear=.1 if i == 0 else .3) for i in range(361))
-        scores = [x[-1] for x in rldd.perclos(data)]
-        self.assertEqual(scores[-2:], [1 / 360, 0])
+    def test_archive(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            raw = Path(tmp) / "frames"
+            data = np.arange(2 * 96 * 96).astype("uint8").reshape(2, 96, 96)
+            raw.write_bytes(data.tobytes())
+            dst = raw.with_suffix(".npz")
+            pack_faces(raw, dst, 2)
+            with np.load(dst) as z:
+                np.testing.assert_array_equal(z["faces"], data)
 
-    def test_signed_rank(self):
-        self.assertEqual(rldd.signed_rank([0, 0]), (0, 1))
-        self.assertEqual(rldd.signed_rank([1, 2, 3, 4]), (0, .125))
-        ranks = [1.5, 1.5, 3, 4, 5.5, 5.5]
-        sums = [sum(w * b for w, b in zip(ranks, bits))
-                for bits in itertools.product((0, 1), repeat=len(ranks))]
-        for signs in itertools.product((-1, 1), repeat=len(ranks)):
-            d = [s * x for s, x in zip(signs, [1, 1, 2, 3, 4, 4])]
-            total = sum(r for r, s in zip(ranks, signs) if s > 0)
-            w = min(total, sum(ranks) - total)
-            expected = min(1, 2 * sum(x <= w for x in sums) / len(sums))
-            self.assertEqual(rldd.signed_rank([0] + d), (w, expected))
+    def test_features(self):
+        d = pd.DataFrame(
+            {
+                "video_path": ["a", "a", "a", "b"],
+                "frame_no": [2, 1, 3, 1],
+                "ear": [0.1, 0.21, 0.3, 0.3],
+                "mar": [0.2, 0.4, 0.5, 0.5],
+                "head_tilt": [0] * 4,
+            }
+        )
+        f = temporal_features(d)
+        np.testing.assert_allclose(f.closure_count, [1, 0, 1, 0])
+        np.testing.assert_allclose(f.perclos_true, [0.5, 0, 1 / 3, 0])
+        np.testing.assert_allclose(perclos(d, window=2), [0.5, 0, 0.5, 0])
+        self.assertAlmostEqual(f.ear_mar_ratio_roll[0], 0.155 / (0.3 + 1e-6))
 
-    def test_holm(self):
-        self.assertEqual(rldd.holm([.03, .01, .02, .9]), [.06, .04, .06, .9])
+    def test_smoothing(self):
+        d = pd.DataFrame(
+            {"video_path": ["a", "a", "a", "b"], "frame_no": [1, 21, 42, 1]}
+        )
+        np.testing.assert_allclose(smooth(d, [1, 0, 0, 1]), [1, 0.8, 0, 1])
 
-    def test_two_families(self):
-        rows = [dict(participant_id=i, **{m: str(Decimal(j) / 10)
-                for j, m in enumerate(rldd.MODELS)}) for i in rldd.IDS]
-        results = list(rldd.comparisons(rows))
-        self.assertEqual(len(results), 14)
-        self.assertEqual(results[0][2:5], (48, 0, .1))
-        self.assertEqual(results[7][2:5], (0, 0, -.1))
-        self.assertTrue(all(row[-1] == 7 * (2 ** -47) for row in results))
-        with self.assertRaises(ValueError):
-            list(rldd.comparisons(rows[:-1]))
+    def test_sampling_policies(self):
+        for y in [np.array([1, 0, 0, 1, 0]), np.array([1, 1, 0, 1, 0])]:
+            x = np.arange(len(y))
+            ix, legacy = resample_mlp(x, y, 42, "archived")
+            np.testing.assert_array_equal(y[ix], legacy)
+            self.assertEqual(sorted(np.bincount(legacy)), [2, 4])
+            _, balanced = resample_mlp(x, y, 42, "minority")
+            self.assertEqual(np.bincount(balanced).tolist(), [3, 3])
+
+    def test_statistics(self):
+        self.assertEqual(auc([0, 1, 0, 1], [0, 1, 1, 1]), 0.75)
+        np.testing.assert_allclose(holm([0.2, 0.001, 0.03]), [0.2, 0.003, 0.06])
+        pp = pd.DataFrame(0.5, index=range(1, 49), columns=SCORES)
+        with tempfile.TemporaryDirectory() as tmp:
+            paired_tests(pp, Path(tmp))
+            t = pd.read_csv(Path(tmp) / "pairwise.csv")
+            self.assertEqual(
+                t.groupby("vs").size().to_dict(), {"LogReg": 14, "Rule-PERCLOS": 14}
+            )
+            self.assertTrue(t.p_holm.eq(1).all())
 
 
 if __name__ == "__main__":

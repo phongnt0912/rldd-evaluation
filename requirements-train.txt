@@ -1,0 +1,4 @@
+-r requirements.txt
+scikit-learn==1.7.2
+lightgbm>=4.0,<5
+tensorflow==2.20.0

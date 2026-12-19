@@ -1,0 +1,2 @@
+Model,vs,dAUC_mean,CI_lo,CI_hi,n_win,n_loss,n_tie,p_wilcoxon
+Hybrid-Calib+EMA,LogReg+EMA,-0.019788671453823764,-0.0543444510372655,0.01476710812961797,24,22,2,0.5811324119238933
